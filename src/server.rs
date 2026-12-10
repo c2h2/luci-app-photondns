@@ -170,8 +170,19 @@ async fn name_has_ipv4(ctx: &Arc<Ctx>, meta: &dns::QueryMeta) -> bool {
     }
 }
 
+/// Should a fresh cache hit trigger a prefetch? Only entries that were stored
+/// with more life than the margin qualify. An upstream that is itself a cache
+/// (a public resolver, another router) answers with its *remaining* TTL; once
+/// that is inside the margin, every refresh would come back already due and
+/// the entry would be re-fetched on every second hit until the upstream's copy
+/// expires. Such short-lived entries just expire and refresh once via stale.
+fn prefetch_due(ttl: u32, remaining: u32, hits: u32, margin: u32, min_hits: u32) -> bool {
+    ttl > margin && remaining <= margin && hits >= min_hits
+}
+
 /// Trigger a background refresh unless one is already running for the entry.
-fn maybe_refresh(ctx: &Arc<Ctx>, entry: &CacheEntry, meta: &dns::QueryMeta, key: &cache::CacheKey) {
+/// Returns whether this call started one.
+fn maybe_refresh(ctx: &Arc<Ctx>, entry: &CacheEntry, meta: &dns::QueryMeta, key: &cache::CacheKey) -> bool {
     if entry
         .refreshing
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
@@ -186,8 +197,11 @@ fn maybe_refresh(ctx: &Arc<Ctx>, entry: &CacheEntry, meta: &dns::QueryMeta, key:
         if sent.is_err() {
             // queue full: release the flag or the entry can never refresh again
             entry.refreshing.store(false, Ordering::Release);
+            return false;
         }
+        return true;
     }
+    false
 }
 
 /// The full pipeline. Returns None for packets that must be dropped.
@@ -297,11 +311,16 @@ pub async fn handle_query(
                 Freshness::Fresh { remaining } => {
                     stats.cache_hits.fetch_add(1, Ordering::Relaxed);
                     if ctx.cfg.cache.prefetch
-                        && remaining <= ctx.cfg.cache.prefetch_margin
-                        && entry.hits.load(Ordering::Relaxed) >= ctx.cfg.cache.prefetch_min_hits
+                        && prefetch_due(
+                            entry.ttl,
+                            remaining,
+                            entry.hits.load(Ordering::Relaxed),
+                            ctx.cfg.cache.prefetch_margin,
+                            ctx.cfg.cache.prefetch_min_hits,
+                        )
+                        && maybe_refresh(ctx, &entry, &meta, &key)
                     {
                         stats.prefetches.fetch_add(1, Ordering::Relaxed);
-                        maybe_refresh(ctx, &entry, &meta, &key);
                     }
                     qlog("cache", "");
                     return Some(finish(
@@ -313,7 +332,7 @@ pub async fn handle_query(
                 }
                 Freshness::Stale if ctx.cfg.cache.serve_stale => {
                     stats.stale_served.fetch_add(1, Ordering::Relaxed);
-                    maybe_refresh(ctx, &entry, &meta, &key);
+                    let _ = maybe_refresh(ctx, &entry, &meta, &key);
                     qlog("stale", "");
                     return Some(finish(
                         entry.make_response(query, &meta, now, ctx.cfg.cache.stale_client_ttl),
@@ -1106,7 +1125,21 @@ pub async fn zone_info(ctx: &Arc<Ctx>, name: &str) -> ZoneInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_prewarm_list;
+    use super::{parse_prewarm_list, prefetch_due};
+
+    #[test]
+    fn prefetch_only_for_entries_that_outlived_the_margin() {
+        // margin 10 s, 2 hits: a 300 s entry with 8 s left is due
+        assert!(prefetch_due(300, 8, 2, 10, 2));
+        // not yet inside the margin, or not hit enough
+        assert!(!prefetch_due(300, 11, 5, 10, 2));
+        assert!(!prefetch_due(300, 8, 1, 10, 2));
+        // stored with <= margin (short record TTL, or an upstream cache's
+        // remaining TTL): never due, or each refresh would re-trigger itself
+        assert!(!prefetch_due(9, 9, 100, 10, 2));
+        assert!(!prefetch_due(10, 3, 100, 10, 2));
+        assert!(prefetch_due(11, 10, 2, 10, 2));
+    }
 
     #[test]
     fn prewarm_list_parsing() {

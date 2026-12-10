@@ -13,10 +13,18 @@ import (
 	"syscall"
 )
 
+// syscall.SO_REUSEPORT exists only in the darwin/BSD syscall tables.
+func soReusePort() int {
+	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+		return 0xf
+	}
+	return 0x200 // darwin, *BSD
+}
+
 func control(network, address string, c syscall.RawConn) error {
 	return c.Control(func(fd uintptr) {
 		syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-		syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEPORT, 1)
+		syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, soReusePort(), 1)
 		syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 8<<20)
 		syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, 8<<20)
 	})

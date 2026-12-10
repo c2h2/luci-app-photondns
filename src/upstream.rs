@@ -501,6 +501,14 @@ impl UdpTransport {
                 for _ in 0..UDP_SOCKETS {
                     let sock = UdpSocket::bind("0.0.0.0:0").await?;
                     set_mark(socket2::SockRef::from(&sock), self.mark);
+                    // Match the listener sockets. The system default
+                    // (rmem_default, 64-208 KB) queues only ~50-200 answers,
+                    // and a burst of cache misses overflows it: dropped
+                    // upstream answers become client timeouts. Best effort
+                    // (capped by rmem_max).
+                    let sr = socket2::SockRef::from(&sock);
+                    let _ = sr.set_recv_buffer_size(1 << 20);
+                    let _ = sr.set_send_buffer_size(1 << 20);
                     let sock = Arc::new(sock);
                     let us = Arc::new(UdpSock {
                         sock,
