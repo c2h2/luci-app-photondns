@@ -328,16 +328,29 @@ o.default = "tcp://1.1.1.1"
 o.rmempty = false
 
 o = s:taboption("upstream", Flag, "upstream_direct", translate("Bypass proxy for overseas DNS"),
-	translate("Mark these queries with the bypass fwmark so they go out directly instead of through a transparent proxy on this router. On by default so DNS (incl. bootstrap) works before the proxy is up; turn off to send them through your proxy rules"))
+	translate("Mark these queries with the bypass fwmark so they go out directly instead of through a transparent proxy on this router. Off by default: they follow your proxy rules (e.g. through Passwall), and the direct fallback below takes over when that path fails"))
+o.default = "0"
+
+o = s:taboption("upstream", Flag, "direct_fallback", translate("Direct fallback for overseas DNS"),
+	translate("A second pathway that always skips the proxy: when the overseas servers above fail (e.g. Passwall is down or its node is dead), the direct servers below answer, before any backup server"))
 o.default = "1"
+o.rmempty = false
+
+o = s:taboption("upstream", DynamicList, "direct_upstream", translate("Direct DNS servers"),
+	translate("Tried in the listed order, with the bypass fwmark on their sockets. DoT/DoH recommended: the query stays encrypted on the direct path"))
+o:value("tls://1.1.1.1", translate("Cloudflare (DoT)"))
+o:value("tls://8.8.8.8", translate("Google (DoT)"))
+o:value("tls://9.9.9.9", translate("Quad9 (DoT)"))
+o:value("https://dns.google/dns-query", translate("Google (DoH)"))
+o:value("https://cloudflare-dns.com/dns-query", translate("Cloudflare (DoH)"))
+o.default = "tls://1.1.1.1"
+o:depends("direct_fallback", "1")
 
 o = s:taboption("upstream", Value, "direct_mark", translate("Bypass fwmark"),
-	translate("SO_MARK value set on upstream sockets of bypassing groups. Passwall / Passwall2 skip mark 255 (0xff)"))
+	translate("SO_MARK value set on upstream sockets of bypassing groups and direct servers. Passwall / Passwall2 skip mark 255 (0xff)"))
 o.datatype = "range(1,4294967295)"
 o.placeholder = "255"
 o.default = "255"
-o:depends("upstream_direct", "1")
-o:depends({ china_list = "1", local_direct = "1" })
 
 ---- adblock ----
 o = s:taboption("adblock", Flag, "adblock", translate("Enable DNS ad blocking"),
@@ -405,7 +418,7 @@ o.datatype = "and(uinteger,min(1))"
 o.default = "15"
 
 o = s:taboption("failover", DynamicList, "backup_upstream", translate("Backup DNS servers"),
-	translate("Only used when every primary server is down or times out - never raced against healthy primaries, and never asked when a primary answers SERVFAIL/REFUSED (the name itself is broken)"))
+	translate("Only used when every primary server is down or times out - never raced against healthy primaries, and never asked when a primary answers SERVFAIL/REFUSED (the name itself is broken). Tried in the listed order, after the direct DNS servers"))
 o:value("tls://223.5.5.5", translate("AliDNS (DoT)"))
 o:value("tls://8.8.8.8", translate("Google (DoT)"))
 o:value("tls://1.1.1.1", translate("Cloudflare (DoT)"))

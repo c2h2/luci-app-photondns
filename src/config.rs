@@ -222,7 +222,8 @@ pub struct GroupCfg {
     #[serde(default = "default_strategy")]
     pub strategy: String,
     pub upstreams: Vec<String>,
-    /// used only when every primary upstream is down
+    /// used only when every primary upstream is down; a fallback chain tried
+    /// in this order (first listed preferred), whatever the strategy
     #[serde(default)]
     pub backups: Vec<String>,
     /// max ms to wait before hedging to the next-best upstream (race)
@@ -244,6 +245,8 @@ pub struct GroupCfg {
     /// including bootstrap lookups; 0 = off. Linux only. Proxy tools use a
     /// mark to recognise traffic that must bypass them - e.g. Passwall skips
     /// mark 0xff (255), so 255 sends this group's queries direct.
+    /// A single upstream can override it with a `#mark=N` address suffix,
+    /// e.g. `tls://1.1.1.1#mark=255` direct next to proxied `tcp://1.1.1.1`.
     #[serde(default)]
     pub so_mark: u32,
 }

@@ -57,6 +57,21 @@ The cold pass exercises the real forwarding/failover path — point the config
 at a local stub upstream unless you want to send N random domains to a
 public resolver.
 
+## Recent changes (December 2026)
+
+- **Two pathways to overseas DNS** (new default) — overseas queries go
+  `tcp://1.1.1.1` / `tcp://8.8.8.8` through your proxy rules (Passwall); if
+  that path fails (proxy down, node dead), direct DoT to the same resolvers
+  (`tls://1.1.1.1`, `tls://8.8.8.8`, UCI `direct_upstream`) takes over, ahead
+  of the backup servers. China DNS stays direct. Built on a new per-server
+  fwmark: append `#mark=N` to any upstream address (`#mark=0` forces one
+  server unmarked inside a marked group). Existing installs keep their saved
+  servers; the LuCI Upstreams tab shows the new fields.
+- **Backups are an ordered chain** — backups are tried in the listed order
+  with adaptive hedging, whatever the group strategy, instead of being
+  latency-sorted (under `parallel` they all fired at once, so a fast domestic
+  backup always beat the one you listed first).
+
 ## Recent changes (November 2026)
 
 - **IP country on Cache Lookup** — every answer IP shows a country flag
@@ -159,12 +174,14 @@ public resolver.
 - **China / non-China split DNS** — one click downloads the
   dnsmasq-china-list (~110k domains); mainland domains resolve via your local
   group, everything else via the main group
-- **Proxy bypass per group** — upstream sockets of a group can carry an
-  `SO_MARK` fwmark (group `so_mark`; UCI `upstream_direct` / `local_direct` +
-  `direct_mark`, default 255), so a transparent proxy on the same router
-  (Passwall / Passwall2 skip mark 0xff) sends that group's queries direct
-  without any proxy rules. On by default (direct), so DNS bootstraps before the proxy is up; turn off to
-  route queries through your proxy rules
+- **Proxy bypass per group or per server** — upstream sockets can carry an
+  `SO_MARK` fwmark so a transparent proxy on the same router (Passwall /
+  Passwall2 skip mark 0xff) sends them direct without any proxy rules: a
+  whole group via `so_mark`, one server via an address suffix
+  (`tls://1.1.1.1#mark=255`). UCI `upstream_direct` / `local_direct` +
+  `direct_mark` (default 255). Defaults: China DNS direct; overseas DNS
+  through the proxy, with direct DoT servers (`direct_upstream`) as the
+  fallback pathway
 - **Ad blocking** with auto-updated lists (anti-AD, AdRules, hosts format)
 - **Live query log** in LuCI (client, domain, route, upstream, latency)
 - Special-TLD (`.local`/`.lan`) and private-PTR protection, optional
@@ -209,6 +226,26 @@ name = "main"
 strategy = "race"
 upstreams = ["udp://223.5.5.5", "udp://223.6.6.6", "udp://119.29.29.29"]
 backups = ["tls://8.8.8.8"]
+```
+
+Split DNS with two overseas pathways, as the OpenWrt package generates by
+default (China-list domains go to `local`, everything else to `main`):
+
+```toml
+[routing]
+china_list_file = "/etc/photondns/china_list.txt"
+
+[[group]]
+name = "main"
+strategy = "parallel"
+upstreams = ["tcp://1.1.1.1", "tcp://8.8.8.8"]   # follows the proxy rules
+# tried in this order: direct DoT (mark 255 = Passwall bypass), then domestic
+backups = ["tls://1.1.1.1#mark=255", "tls://8.8.8.8#mark=255", "tls://223.5.5.5"]
+
+[[group]]
+name = "local"
+upstreams = ["udp://223.5.5.5", "udp://223.6.6.6"]
+so_mark = 255                                    # whole group direct
 ```
 
 To publish the DoH endpoint for browsers, either front it with Caddy:

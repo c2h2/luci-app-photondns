@@ -238,7 +238,7 @@ msgstr ""
 msgid "Backup DNS servers"
 msgstr ""
 
-msgid "Only used when every primary server is down or times out - never raced against healthy primaries, and never asked when a primary answers SERVFAIL/REFUSED (the name itself is broken)"
+msgid "Only used when every primary server is down or times out - never raced against healthy primaries, and never asked when a primary answers SERVFAIL/REFUSED (the name itself is broken). Tried in the listed order, after the direct DNS servers"
 msgstr ""
 
 msgid "Local-domain DNS servers"
@@ -935,13 +935,43 @@ msgstr ""
 msgid "Bypass proxy for overseas DNS"
 msgstr ""
 
-msgid "Mark these queries with the bypass fwmark so they go out directly instead of through a transparent proxy on this router. On by default so DNS (incl. bootstrap) works before the proxy is up; turn off to send them through your proxy rules"
+msgid "Mark these queries with the bypass fwmark so they go out directly instead of through a transparent proxy on this router. Off by default: they follow your proxy rules (e.g. through Passwall), and the direct fallback below takes over when that path fails"
 msgstr ""
 
 msgid "Bypass fwmark"
 msgstr ""
 
-msgid "SO_MARK value set on upstream sockets of bypassing groups. Passwall / Passwall2 skip mark 255 (0xff)"
+msgid "SO_MARK value set on upstream sockets of bypassing groups and direct servers. Passwall / Passwall2 skip mark 255 (0xff)"
+msgstr ""
+
+msgid "Direct fallback for overseas DNS"
+msgstr ""
+
+msgid "A second pathway that always skips the proxy: when the overseas servers above fail (e.g. Passwall is down or its node is dead), the direct servers below answer, before any backup server"
+msgstr ""
+
+msgid "Direct DNS servers"
+msgstr ""
+
+msgid "Tried in the listed order, with the bypass fwmark on their sockets. DoT/DoH recommended: the query stays encrypted on the direct path"
+msgstr ""
+
+msgid "Quad9 (DoT)"
+msgstr ""
+
+msgid "Cloudflare (DoH)"
+msgstr ""
+
+msgid "backup"
+msgstr ""
+
+msgid "direct"
+msgstr ""
+
+msgid "Used only when every primary server of the group fails"
+msgstr ""
+
+msgid "Bypasses the proxy (fwmark %d)"
 msgstr ""
 
 msgid "Reject HTTPS/SVCB (type 65) setting"

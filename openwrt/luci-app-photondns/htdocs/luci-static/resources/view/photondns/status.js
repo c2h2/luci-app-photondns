@@ -63,6 +63,21 @@ function healthBadge(healthy) {
 	}, healthy ? _('UP') : _('DOWN'));
 }
 
+// Pathway tags for an upstream row: "backup" (fallback chain) and "direct"
+// (sockets carry the proxy-bypass fwmark).
+function upstreamCell(u) {
+	const tag = (text, title) => E('span', {
+		title: title,
+		style: 'margin-left:6px; padding:0 6px; border-radius:8px; font-size:90%; border:1px solid #999; opacity:.8'
+	}, text);
+	const cell = [u.addr];
+	if (u.backup)
+		cell.push(tag(_('backup'), _('Used only when every primary server of the group fails')));
+	if (u.mark)
+		cell.push(tag(_('direct'), _('Bypasses the proxy (fwmark %d)').format(u.mark)));
+	return E('span', {}, cell);
+}
+
 function render_stats(container, res) {
 	let stats = null;
 	if (res && res.running && res.raw) {
@@ -106,7 +121,7 @@ function render_stats(container, res) {
 
 	const rows = (stats.upstreams || []).map(u => [
 		u.group,
-		u.addr,
+		upstreamCell(u),
 		healthBadge(u.healthy),
 		u.ewma_ms > 0 ? '%.1f ms'.format(u.ewma_ms) : '-',
 		u.last_rtt_ms > 0 ? '%.1f ms'.format(u.last_rtt_ms) : '-',

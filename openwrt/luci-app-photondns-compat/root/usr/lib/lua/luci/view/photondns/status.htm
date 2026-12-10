@@ -99,7 +99,10 @@
 			var u = ups[i];
 			html += '<tr class="tr">' +
 				'<td class="td">' + esc(u.group) + '</td>' +
-				'<td class="td">' + esc(u.addr) + '</td>' +
+				'<td class="td">' + esc(u.addr) +
+					(u.backup ? ' <span style="margin-left:6px;padding:0 6px;border-radius:8px;font-size:90%;border:1px solid #999;opacity:.8"><%:backup%></span>' : '') +
+					(u.mark ? ' <span style="margin-left:6px;padding:0 6px;border-radius:8px;font-size:90%;border:1px solid #999;opacity:.8"><%:direct%></span>' : '') +
+					'</td>' +
 				'<td class="td">' + badge(u.healthy) + '</td>' +
 				'<td class="td">' + (u.ewma_ms > 0 ? u.ewma_ms.toFixed(1) + ' ms' : '-') + '</td>' +
 				'<td class="td">' + (u.last_rtt_ms > 0 ? u.last_rtt_ms.toFixed(1) + ' ms' : '-') + '</td>' +

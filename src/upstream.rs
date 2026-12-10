@@ -54,7 +54,11 @@ impl std::fmt::Display for RcodeError {
 impl std::error::Error for RcodeError {}
 
 pub struct Upstream {
+    /// as configured, including any `#mark=N` suffix, so logs/stats show
+    /// which pathway answered
     pub addr_str: String,
+    /// effective SO_MARK of this upstream's sockets (0 = unmarked)
+    pub mark: u32,
     pub scheme: Scheme,
     pub host: String,
     pub port: u16,
@@ -64,6 +68,26 @@ pub struct Upstream {
     udp: Option<UdpTransport>,
     pipe: Option<PipePool>, // tcp / dot; also TC-fallback for udp
     doh: Option<DohPool>,
+}
+
+/// Split an optional `#mark=N` suffix (decimal or 0x-hex) off an upstream
+/// address. N replaces the group's `so_mark` for this upstream only, so one
+/// group can mix pathways: e.g. `tcp://1.1.1.1` following the proxy (mark 0)
+/// next to `tls://1.1.1.1#mark=255` that bypasses it. `#mark=0` forces an
+/// upstream unmarked inside a marked group.
+pub fn split_mark(s: &str, group_mark: u32) -> Result<(&str, u32)> {
+    let Some((addr, opt)) = s.split_once('#') else {
+        return Ok((s, group_mark));
+    };
+    let v = opt
+        .strip_prefix("mark=")
+        .ok_or_else(|| anyhow!("unknown upstream option '#{}' in '{}' (expected #mark=N)", opt, s))?;
+    let mark = match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => v.parse::<u32>(),
+    }
+    .with_context(|| format!("bad mark in '{}'", s))?;
+    Ok((addr, mark))
 }
 
 /// Parse "udp://1.2.3.4", "tcp://1.2.3.4:53", "tls://dns.google",
@@ -174,9 +198,13 @@ impl Upstream {
         idle_timeout: u64,
         query_timeout: Duration,
         bootstrap: SocketAddr,
-        mark: u32,
+        group_mark: u32,
     ) -> Result<Arc<Self>> {
-        let (scheme, host, port, path) = parse_addr(addr)?;
+        let (bare, mark) = split_mark(addr, group_mark)?;
+        if mark != group_mark {
+            log::info!("upstream {}: fwmark {:#x} (overrides group)", bare, mark);
+        }
+        let (scheme, host, port, path) = parse_addr(bare)?;
         let ip: Option<IpAddr> = host.parse().ok();
         let sni = host.clone();
         let idle = Duration::from_secs(idle_timeout.max(5));
@@ -188,6 +216,7 @@ impl Upstream {
 
         let up = Arc::new(Upstream {
             addr_str: addr.to_string(),
+            mark,
             scheme,
             host: host.clone(),
             port,
@@ -1005,6 +1034,42 @@ mod tests {
         assert_eq!((h.as_str(), p), ("223.5.5.5", 5353));
 
         assert!(parse_addr("ftp://x").is_err());
+    }
+
+    #[test]
+    fn per_upstream_mark_suffix() {
+        // no suffix: inherit the group mark
+        assert_eq!(split_mark("tcp://1.1.1.1", 0).unwrap(), ("tcp://1.1.1.1", 0));
+        assert_eq!(split_mark("tcp://1.1.1.1", 255).unwrap(), ("tcp://1.1.1.1", 255));
+        // suffix overrides in both directions, decimal or hex
+        assert_eq!(split_mark("tls://1.1.1.1#mark=255", 0).unwrap(), ("tls://1.1.1.1", 255));
+        assert_eq!(split_mark("tls://1.1.1.1#mark=0xff", 0).unwrap(), ("tls://1.1.1.1", 255));
+        assert_eq!(split_mark("tcp://8.8.8.8#mark=0", 255).unwrap(), ("tcp://8.8.8.8", 0));
+        // DoH path and IPv6 brackets survive the split
+        assert_eq!(
+            split_mark("https://dns.google/dns-query#mark=255", 0).unwrap(),
+            ("https://dns.google/dns-query", 255)
+        );
+        assert_eq!(
+            split_mark("tls://[2606:4700:4700::1111]:853#mark=1", 0).unwrap(),
+            ("tls://[2606:4700:4700::1111]:853", 1)
+        );
+        // typos fail config load instead of silently going via the proxy
+        assert!(split_mark("tls://1.1.1.1#direct", 0).is_err());
+        assert!(split_mark("tls://1.1.1.1#mark=", 0).is_err());
+        assert!(split_mark("tls://1.1.1.1#mark=abc", 0).is_err());
+        assert!(split_mark("tls://1.1.1.1#mark=4294967296", 0).is_err());
+    }
+
+    #[tokio::test]
+    async fn upstream_keeps_full_name_and_effective_mark() {
+        let bs: SocketAddr = "127.0.0.1:53".parse().unwrap();
+        let t = Duration::from_secs(1);
+        let up = Upstream::new("tls://1.1.1.1#mark=255", false, 30, t, bs, 0).unwrap();
+        assert_eq!(up.addr_str, "tls://1.1.1.1#mark=255");
+        assert_eq!((up.host.as_str(), up.port, up.mark), ("1.1.1.1", 853, 255));
+        let up = Upstream::new("tcp://8.8.8.8", false, 30, t, bs, 7).unwrap();
+        assert_eq!(up.mark, 7);
     }
 
     /// Fake TCP DNS peer. `silent_conns` accepted connections read queries

@@ -49,6 +49,17 @@ cargo build --release
 冷测会走真实转发/故障切换路径 —— 除非你想把大量随机域名发给公共 DNS，
 否则请把配置指向本地测试上游。
 
+## 近期更新（2026 年 12 月）
+
+- **国外 DNS 双通路**（新默认）— 国外查询经 `tcp://1.1.1.1` / `tcp://8.8.8.8`
+  按代理规则走（Passwall）；该路径失败时（代理未运行、节点失效），改由直连 DoT
+  访问同一组解析器（`tls://1.1.1.1`、`tls://8.8.8.8`，UCI `direct_upstream`）
+  接管，优先于备用服务器。国内 DNS 仍直连。基于新增的按服务器 fwmark：
+  在任意上游地址后加 `#mark=N`（`#mark=0` 可让已打标记分组中的某台服务器不打标记）。
+  已有安装保留原有服务器配置；LuCI「上游」页会显示新选项。
+- **备用上游按顺序兜底** — 无论分组策略如何，备用上游都按列表顺序、自适应对冲依次尝试，
+  不再按延迟排序（以前在 `parallel` 下会同时发出，延迟最低的国内备用总是抢先应答）。
+
 ## 近期更新（2026 年 11 月）
 
 - **缓存查找显示 IP 所属国家** — 每个应答 IP 显示国旗 emoji 和国家（悬停显示
@@ -134,10 +145,12 @@ cargo build --release
   IPv6（AAAA）处理模式：放行 / 有 IPv4 则拦截 / 全部拦截
 - **国内 / 国外分流** — 一键下载 dnsmasq-china-list（约 11 万域名），
   大陆域名走本地组，其余走主组
-- **按分组绕过代理** — 可为某个分组的上游套接字打上 `SO_MARK` 标记
-  （分组 `so_mark`；UCI `upstream_direct` / `local_direct` + `direct_mark`，
-  默认 255），同一路由器上的透明代理（Passwall / Passwall2 放行标记 0xff）
-  即直连发出该分组的查询，无需配置代理规则。默认开启（直连），代理未就绪时 DNS 也能引导；关闭则按代理规则走
+- **按分组或按服务器绕过代理** — 上游套接字可打上 `SO_MARK` 标记，
+  同一路由器上的透明代理（Passwall / Passwall2 放行标记 0xff）即直连发出，
+  无需配置代理规则：整个分组用 `so_mark`，单台服务器用地址后缀
+  （`tls://1.1.1.1#mark=255`）。UCI `upstream_direct` / `local_direct` +
+  `direct_mark`（默认 255）。默认：国内 DNS 直连；国外 DNS 走代理，
+  并以直连 DoT 服务器（`direct_upstream`）作为兜底通路
 - **广告拦截**，列表自动更新（anti-AD、AdRules、hosts 格式）
 - LuCI **实时查询日志**（客户端、域名、路由、上游、延迟）
 - 特殊 TLD（`.local`/`.lan`）与内网 PTR 保护，可选拒绝 HTTPS/SVCB
@@ -182,6 +195,26 @@ name = "main"
 strategy = "race"
 upstreams = ["udp://223.5.5.5", "udp://223.6.6.6", "udp://119.29.29.29"]
 backups = ["tls://8.8.8.8"]
+```
+
+国内 / 国外分流 + 国外双通路，即 OpenWrt 包默认生成的配置
+（china-list 中的域名走 `local`，其余走 `main`）：
+
+```toml
+[routing]
+china_list_file = "/etc/photondns/china_list.txt"
+
+[[group]]
+name = "main"
+strategy = "parallel"
+upstreams = ["tcp://1.1.1.1", "tcp://8.8.8.8"]   # 按代理规则走
+# 按此顺序尝试：直连 DoT（标记 255 = Passwall 放行），再国内兜底
+backups = ["tls://1.1.1.1#mark=255", "tls://8.8.8.8#mark=255", "tls://223.5.5.5"]
+
+[[group]]
+name = "local"
+upstreams = ["udp://223.5.5.5", "udp://223.6.6.6"]
+so_mark = 255                                    # 整个分组直连
 ```
 
 要把 DoH 端点发布给浏览器使用，可以用 Caddy 反向代理：

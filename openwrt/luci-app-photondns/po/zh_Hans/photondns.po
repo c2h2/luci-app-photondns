@@ -241,8 +241,8 @@ msgstr "支持格式：1.2.3.4、udp://主机、tcp://主机、tls://主机（Do
 msgid "Backup DNS servers"
 msgstr "备用 DNS 服务器"
 
-msgid "Only used when every primary server is down or times out - never raced against healthy primaries, and never asked when a primary answers SERVFAIL/REFUSED (the name itself is broken)"
-msgstr "仅在所有主服务器不可用或超时时使用 — 不会与健康的主服务器竞速；主服务器返回 SERVFAIL/REFUSED（域名本身有问题）时也不会询问备用"
+msgid "Only used when every primary server is down or times out - never raced against healthy primaries, and never asked when a primary answers SERVFAIL/REFUSED (the name itself is broken). Tried in the listed order, after the direct DNS servers"
+msgstr "仅在所有主服务器不可用或超时时使用 — 不会与健康的主服务器竞速；主服务器返回 SERVFAIL/REFUSED（域名本身有问题）时也不会询问备用。按列表顺序尝试，排在直连 DNS 服务器之后"
 
 msgid "Local-domain DNS servers"
 msgstr "本地域名 DNS 服务器"
@@ -948,14 +948,44 @@ msgstr "为这些查询打上绕过标记（fwmark），让本路由器上的透
 msgid "Bypass proxy for overseas DNS"
 msgstr "国外 DNS 绕过代理"
 
-msgid "Mark these queries with the bypass fwmark so they go out directly instead of through a transparent proxy on this router. On by default so DNS (incl. bootstrap) works before the proxy is up; turn off to send them through your proxy rules"
-msgstr "为这些查询打上绕过标记（fwmark），直连发出而不经过本路由器上的透明代理。默认开启，使 DNS（含引导解析）在代理启动前即可工作；关闭则按代理规则走"
+msgid "Mark these queries with the bypass fwmark so they go out directly instead of through a transparent proxy on this router. Off by default: they follow your proxy rules (e.g. through Passwall), and the direct fallback below takes over when that path fails"
+msgstr "为这些查询打上绕过标记（fwmark），直连发出而不经过本路由器上的透明代理。默认关闭：查询按代理规则走（如经 Passwall），该路径失败时由下方的直连兜底接管"
 
 msgid "Bypass fwmark"
 msgstr "绕过标记（fwmark）"
 
-msgid "SO_MARK value set on upstream sockets of bypassing groups. Passwall / Passwall2 skip mark 255 (0xff)"
-msgstr "绕过代理的分组在上游套接字上设置的 SO_MARK 值。Passwall / Passwall2 会放行标记 255（0xff）"
+msgid "SO_MARK value set on upstream sockets of bypassing groups and direct servers. Passwall / Passwall2 skip mark 255 (0xff)"
+msgstr "绕过代理的分组及直连服务器在上游套接字上设置的 SO_MARK 值。Passwall / Passwall2 会放行标记 255（0xff）"
+
+msgid "Direct fallback for overseas DNS"
+msgstr "国外 DNS 直连兜底"
+
+msgid "A second pathway that always skips the proxy: when the overseas servers above fail (e.g. Passwall is down or its node is dead), the direct servers below answer, before any backup server"
+msgstr "始终绕过代理的第二条通路：当上方的国外服务器失败（如 Passwall 未运行或节点失效）时，由下方的直连服务器应答，优先于任何备用服务器"
+
+msgid "Direct DNS servers"
+msgstr "直连 DNS 服务器"
+
+msgid "Tried in the listed order, with the bypass fwmark on their sockets. DoT/DoH recommended: the query stays encrypted on the direct path"
+msgstr "按列表顺序尝试，其套接字带绕过标记（fwmark）。推荐 DoT/DoH：直连路径上查询仍保持加密"
+
+msgid "Quad9 (DoT)"
+msgstr "Quad9（DoT）"
+
+msgid "Cloudflare (DoH)"
+msgstr "Cloudflare（DoH）"
+
+msgid "backup"
+msgstr "备用"
+
+msgid "direct"
+msgstr "直连"
+
+msgid "Used only when every primary server of the group fails"
+msgstr "仅在该分组所有主服务器都失败时使用"
+
+msgid "Bypasses the proxy (fwmark %d)"
+msgstr "绕过代理（fwmark %d）"
 
 msgid "Reject HTTPS/SVCB (type 65) setting"
 msgstr "“拒绝 HTTPS/SVCB（type 65）”设置"

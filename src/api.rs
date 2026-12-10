@@ -163,10 +163,13 @@ fn stats_json(ctx: &Arc<Ctx>) -> serde_json::Value {
         .groups
         .iter()
         .flat_map(|g| {
-            g.all_upstreams().map(move |u| {
+            let n_primary = g.upstreams.len();
+            g.all_upstreams().enumerate().map(move |(i, u)| {
                 json!({
                     "group": g.name,
                     "addr": u.addr_str,
+                    "backup": i >= n_primary,
+                    "mark": u.mark,
                     "scheme": u.scheme.as_str(),
                     "healthy": u.state.is_healthy(),
                     "ewma_ms": (u.state.ewma_ms() * 100.0).round() / 100.0,

@@ -74,6 +74,11 @@ pub struct Group {
     pub queries: std::sync::atomic::AtomicU64,
 }
 
+/// Upstreams not excluded by their circuit breaker, in their given order.
+fn available(v: &[Arc<Upstream>]) -> Vec<Arc<Upstream>> {
+    v.iter().filter(|u| u.state.is_available()).cloned().collect()
+}
+
 impl Group {
     pub fn from_config(g: &GroupCfg, fo: &FailoverCfg) -> Result<Arc<Group>> {
         let bootstrap: SocketAddr = if g.bootstrap.contains(':') {
@@ -119,40 +124,37 @@ impl Group {
         }))
     }
 
-    /// Candidate order for this query: available primaries only. Backups
-    /// (often a resolver in another "region", e.g. a China DNS behind an
-    /// overseas group) never race the primaries; they are used only when
-    /// every primary is down or a whole round of primaries timed out without
-    /// any DNS answer (see `resolve`), so a name is not leaked to them just
-    /// because a primary was slow or answered SERVFAIL.
-    fn candidates(&self) -> Vec<Arc<Upstream>> {
-        let mut avail: Vec<_> = self
-            .upstreams
-            .iter()
-            .filter(|u| u.state.is_available())
-            .cloned()
-            .collect();
+    /// Candidate order and hedge delay for this query: available primaries
+    /// only. Backups (often a resolver in another "region", e.g. a China DNS
+    /// behind an overseas group) never race the primaries; they are used only
+    /// when every primary is down or a whole round of primaries timed out
+    /// without any DNS answer (see `resolve`), so a name is not leaked to them
+    /// just because a primary was slow or answered SERVFAIL.
+    ///
+    /// Backups are a fallback *chain*: kept in configured order (not sorted
+    /// by latency) so the first one listed is preferred, e.g. a direct DoT
+    /// pathway to the same overseas resolver ahead of a faster but polluted
+    /// domestic one. See `fallback_hedge`.
+    fn candidates(&self) -> (Vec<Arc<Upstream>>, Duration) {
+        let mut avail = available(&self.upstreams);
         if !avail.is_empty() {
             self.order(&mut avail);
-            return avail;
+            let hedge = self.hedge_for(avail[0].state.ewma_us_or_default());
+            return (avail, hedge);
         }
-        let mut backup_avail: Vec<_> = self
-            .backups
-            .iter()
-            .filter(|u| u.state.is_available())
-            .cloned()
-            .collect();
+        let backup_avail = available(&self.backups);
         if !backup_avail.is_empty() {
             log::debug!("group {}: all primaries down, using backups", self.name);
-            self.order(&mut backup_avail);
-            return backup_avail;
+            let hedge = self.fallback_hedge(backup_avail[0].state.ewma_us_or_default());
+            return (backup_avail, hedge);
         }
         // everything is down: try the whole set anyway rather than fail
-        self.upstreams
-            .iter()
-            .chain(self.backups.iter())
-            .cloned()
-            .collect()
+        let all: Vec<_> = self.all_upstreams().cloned().collect();
+        let hedge = all
+            .first()
+            .map(|u| self.hedge_for(u.state.ewma_us_or_default()))
+            .unwrap_or_default();
+        (all, hedge)
     }
 
     /// Order upstreams for attempt sequence according to the strategy.
@@ -172,11 +174,23 @@ impl Group {
         match self.strategy {
             Strategy::Parallel => Duration::ZERO,
             Strategy::Sequential | Strategy::Fastest => self.timeout,
-            Strategy::Race | Strategy::Random => {
-                let adaptive = Duration::from_micros((best_ewma_us * 2).max(20_000));
-                adaptive.min(self.hedge_delay)
-            }
+            Strategy::Race | Strategy::Random => self.adaptive_hedge(best_ewma_us),
         }
+    }
+
+    /// ~2x the first upstream's latency, floored at 20ms, capped by the
+    /// configured max hedge delay.
+    fn adaptive_hedge(&self, first_ewma_us: u64) -> Duration {
+        Duration::from_micros((first_ewma_us * 2).max(20_000)).min(self.hedge_delay)
+    }
+
+    /// Hedge for a backups-only round, whatever the group strategy: the
+    /// chain is ordered, so the next backup fires only once the current one
+    /// has had ~2x its usual latency to answer. `parallel` would fire them
+    /// all at once and let the fastest (often the least wanted) win;
+    /// `sequential` would wait a full timeout per dead backup.
+    fn fallback_hedge(&self, first_ewma_us: u64) -> Duration {
+        self.adaptive_hedge(first_ewma_us)
     }
 
     /// Resolve and return (response, winning upstream address).
@@ -188,33 +202,38 @@ impl Group {
     pub async fn resolve(&self, query: &[u8], stats: &Stats) -> Result<(Vec<u8>, String)> {
         self.queries.fetch_add(1, Ordering::Relaxed);
         let overall_deadline = Instant::now() + self.timeout * 2;
+        let (cands, hedge) = self.candidates();
         match self
-            .run_attempts(query, self.candidates(), overall_deadline, stats)
+            .run_attempts(query, cands, hedge, overall_deadline, stats)
             .await
         {
             Ok(win) => Ok(win),
             Err(f) if Instant::now() < overall_deadline => {
-                let pool: Vec<_> = if f.answered {
-                    self.upstreams.to_vec()
-                } else {
-                    self.all_upstreams().cloned().collect()
-                };
-                let mut all: Vec<_> = pool
-                    .iter()
-                    .filter(|u| u.state.is_available())
-                    .cloned()
-                    .collect();
-                if all.is_empty() {
-                    all = pool;
+                // primaries fastest-first, then the backup chain in its
+                // configured order (never re-sorted by latency, see
+                // `candidates`)
+                let mut prim = available(&self.upstreams);
+                let mut back = if f.answered { Vec::new() } else { available(&self.backups) };
+                if prim.is_empty() && back.is_empty() {
+                    prim = self.upstreams.clone();
+                    if !f.answered {
+                        back = self.backups.clone();
+                    }
                 }
-                all.sort_by_key(|u| u.state.ewma_us_or_default());
+                prim.sort_by_key(|u| u.state.ewma_us_or_default());
+                let hedge = match (prim.first(), back.first()) {
+                    (Some(p), _) => self.hedge_for(p.state.ewma_us_or_default()),
+                    (None, Some(b)) => self.fallback_hedge(b.state.ewma_us_or_default()),
+                    (None, None) => Duration::ZERO,
+                };
+                prim.extend(back);
                 log::debug!(
                     "group {}: first round failed ({}), retrying{}",
                     self.name,
                     f.err,
                     if f.answered { " primaries only" } else { " incl. backups" }
                 );
-                self.run_attempts(query, all, overall_deadline, stats)
+                self.run_attempts(query, prim, hedge, overall_deadline, stats)
                     .await
                     .map_err(|f| f.err)
             }
@@ -222,11 +241,12 @@ impl Group {
         }
     }
 
-    /// One hedged round over `cands`.
+    /// One hedged round over `cands`, firing the next candidate every `hedge`.
     async fn run_attempts(
         &self,
         query: &[u8],
         cands: Vec<Arc<Upstream>>,
+        hedge: Duration,
         overall_deadline: Instant,
         stats: &Stats,
     ) -> std::result::Result<(Vec<u8>, String), RoundFailed> {
@@ -235,7 +255,6 @@ impl Group {
             return Err(fail(anyhow!("group {}: no upstreams", self.name), false));
         }
         let max_attempts = cands.len().min(3);
-        let hedge = self.hedge_for(cands[0].state.ewma_us_or_default());
 
         let mut inflight = FuturesUnordered::new();
         let mut next = 0usize;
@@ -417,12 +436,21 @@ mod tests {
     }
 
     fn group(strategy: &str, primaries: Vec<String>, backups: Vec<String>) -> Arc<Group> {
+        group_hedged(strategy, primaries, backups, 20)
+    }
+
+    fn group_hedged(
+        strategy: &str,
+        primaries: Vec<String>,
+        backups: Vec<String>,
+        hedge_delay_ms: u64,
+    ) -> Arc<Group> {
         let cfg = GroupCfg {
             name: "main".into(),
             strategy: strategy.into(),
             upstreams: primaries,
             backups,
-            hedge_delay_ms: 20,
+            hedge_delay_ms,
             timeout_ms: 300,
             insecure_skip_verify: false,
             bootstrap: "127.0.0.1:53".into(),
@@ -470,6 +498,37 @@ mod tests {
                 g.resolve(&q(&format!("n{}.example.com", i)), &stats).await.unwrap();
             }
             assert_eq!(backup_hits.load(Ordering::SeqCst), 0, "{}: backup used", strategy);
+        }
+    }
+
+    /// Two pathways: once the primaries (e.g. TCP via a dead proxy) are
+    /// down, the first-listed backup (direct DoT to the same resolver) must
+    /// answer even when a later backup (a domestic resolver) is faster.
+    /// Before, backups were latency-sorted and `parallel` fired them all, so
+    /// the fastest - least wanted - one always won.
+    #[tokio::test]
+    async fn backups_are_a_chain_in_configured_order() {
+        for strategy in ["race", "fastest", "parallel", "sequential", "random"] {
+            let (p, _) = peer(Peer::Ok).await;
+            let (b1, b1_hits) = peer(Peer::Ok).await;
+            let (b2, b2_hits) = peer(Peer::Ok).await;
+            // per-upstream mark suffix must not break addressing (0 = no
+            // CAP_NET_ADMIN needed here)
+            let b1 = format!("{}#mark=0", b1);
+            let g = group_hedged(strategy, vec![p], vec![b1.clone(), b2], 200);
+            for u in &g.upstreams {
+                u.state.record_failure(1, Duration::from_secs(60), "primary");
+            }
+            g.backups[0].state.record_success(Duration::from_millis(50), 1, "b1");
+            g.backups[1].state.record_success(Duration::from_micros(100), 1, "b2");
+            let stats = Stats::new();
+            for i in 0..5 {
+                let name = format!("c{}.example.com", i);
+                let (_, winner) = g.resolve(&q(&name), &stats).await.unwrap();
+                assert_eq!(winner, b1, "{}: first backup must answer", strategy);
+            }
+            assert_eq!(b1_hits.load(Ordering::SeqCst), 5, "{}", strategy);
+            assert_eq!(b2_hits.load(Ordering::SeqCst), 0, "{}: later backup raced", strategy);
         }
     }
 

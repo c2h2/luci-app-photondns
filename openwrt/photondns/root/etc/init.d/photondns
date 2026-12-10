@@ -52,7 +52,8 @@ get_config() {
 	config_get bootstrap_dns $1 bootstrap_dns "223.5.5.5"
 	config_get insecure_skip_verify $1 insecure_skip_verify 0
 	config_get idle_timeout $1 idle_timeout 30
-	config_get upstream_direct $1 upstream_direct 1
+	config_get upstream_direct $1 upstream_direct 0
+	config_get direct_fallback $1 direct_fallback 1
 	config_get local_direct $1 local_direct 1
 	config_get direct_mark $1 direct_mark 255
 	config_get reject_type65 $1 reject_type65 0
@@ -83,6 +84,16 @@ append_backup() {
 	backup_list="${backup_list}\"$1\", "
 }
 
+# second pathway to the overseas resolvers that always skips the proxy: the
+# bypass fwmark goes on each entry (#mark=N), so these work even while the
+# primaries follow the proxy rules. An entry with its own #suffix is kept as is.
+append_direct() {
+	case "$1" in
+		*#*) direct_list="${direct_list}\"$1\", " ;;
+		*) direct_list="${direct_list}\"$1#mark=$direct_mark\", " ;;
+	esac
+}
+
 append_local() {
 	local_list="${local_list}\"$1\", "
 }
@@ -93,11 +104,14 @@ bool_str() {
 
 generate_config() {
 	mkdir -p /var/etc
-	upstream_list="" backup_list="" local_list=""
+	upstream_list="" direct_list="" backup_list="" local_list=""
 	config_list_foreach main upstream append_upstream
+	[ "$direct_fallback" = "1" ] && config_list_foreach main direct_upstream append_direct
 	config_list_foreach main backup_upstream append_backup
 	config_list_foreach main local_upstream append_local
 	[ -z "$upstream_list" ] && upstream_list="\"tcp://1.1.1.1\", "
+	# fallback chain, tried in order: direct pathway first, then backups
+	local backup_chain="${direct_list}${backup_list}"
 
 	# "direct" groups stamp a fwmark on their sockets so proxies (Passwall
 	# skips mark 0xff) leave router-originated DNS traffic alone
@@ -205,7 +219,7 @@ generate_config() {
 	name = "main"
 	strategy = "$strategy"
 	upstreams = [${upstream_list%, }]
-	backups = [${backup_list%, }]
+	backups = [${backup_chain%, }]
 	hedge_delay_ms = $hedge_delay
 	timeout_ms = $query_timeout
 	insecure_skip_verify = $(bool_str $insecure_skip_verify)
